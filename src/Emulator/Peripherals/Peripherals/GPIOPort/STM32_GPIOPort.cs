@@ -60,7 +60,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
 
             mode = new Mode[NumberOfPins];
             outputState = new bool[NumberOfPins];
-            externalState = new bool[NumberOfPins];
+            externalState = new bool?[NumberOfPins];
             outputSpeed = new OutputSpeed[NumberOfPins];
             pullUpPullDown = new PullUpPullDown[NumberOfPins];
 
@@ -92,9 +92,10 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
             {
                 // Reset AF outputs before resetting pin modes as changing pin mode can affect whether AF is connected or not.
                 alternateFunctionOutputs[i].Reset();
+                // The pull resistor comes before the mode: it gives the level of an input nothing drives.
+                pullUpPullDown[i] = (PullUpPullDown)BitHelper.GetValue(pullUpPullDownResetValue, 2 * i, 2);
                 ChangeMode(i, (Mode)BitHelper.GetValue(modeResetValue, 2 * i, 2));
                 outputSpeed[i] = (OutputSpeed)BitHelper.GetValue(outputSpeedResetValue, 2 * i, 2);
-                pullUpPullDown[i] = (PullUpPullDown)BitHelper.GetValue(pullUpPullDownResetValue, 2 * i, 2);
             }
         }
 
@@ -172,7 +173,22 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                 // or external input should not be applied for them.
                 return;
             }
-            WritePin(number, newMode == Mode.Output ? outputState[number] : externalState[number]);
+            WritePin(number, newMode == Mode.Output ? outputState[number] : InputLevel(number));
+        }
+
+        private void ChangePull(int number, PullUpPullDown newPull)
+        {
+            pullUpPullDown[number] = newPull;
+            if(mode[number] == Mode.Input && !externalState[number].HasValue)
+            {
+                WritePin(number, InputLevel(number));
+            }
+        }
+
+        // An input reads what drives the pin from outside, or its pull resistor when nothing does.
+        private bool InputLevel(int number)
+        {
+            return externalState[number] ?? (pullUpPullDown[number] == PullUpPullDown.Up);
         }
 
         private void GuardPinAction(int number, string name, Action action)
@@ -206,7 +222,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                 {(long)Registers.PullUpPullDown, new DoubleWordRegister(this)
                     .WithEnumFields<DoubleWordRegister, PullUpPullDown>(0, 2, NumberOfPins, name: "PUPDR0",
                         valueProviderCallback: (idx, _) => pullUpPullDown[idx],
-                        changeCallback: (idx, _, val) => GuardPinAction(idx, "PUPDR0", () => pullUpPullDown[idx] = val))
+                        changeCallback: (idx, _, val) => GuardPinAction(idx, "PUPDR0", () => ChangePull(idx, val)))
                 },
                 {(long)Registers.InputData, new DoubleWordRegister(this)
                     .WithValueField(0, 16, FieldMode.Read, valueProviderCallback: _ => BitHelper.GetValueFromBitsArray(State), name: "IDR")
@@ -310,7 +326,8 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
 
         private readonly Mode[] mode;
         private readonly bool[] outputState;
-        private readonly bool[] externalState;
+        // null: nothing has driven the pin from outside yet
+        private readonly bool?[] externalState;
         private readonly OutputSpeed[] outputSpeed;
         private readonly PullUpPullDown[] pullUpPullDown;
         private readonly HashSet<InvertedAFPin> invertedAFPins = new HashSet<InvertedAFPin>();
