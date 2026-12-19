@@ -91,6 +91,23 @@ namespace Antmicro.Renode.Core.USB
             }
         }
 
+        // One USB packet from a device controller that works at the transaction level, as it is:
+        // HandlePacket splits data into packets and marks the end after a full one, which suits
+        // whole transfers but cuts a multi-packet transfer that arrives packet by packet. Read ends
+        // a transfer on a short (or empty) packet or at the host's length, as a USB host does.
+        public void EnqueuePacket(byte[] packet)
+        {
+            lock(buffer)
+            {
+                buffer.Enqueue(packet);
+                if(dataCallback != null)
+                {
+                    dataCallback(this, buffer.Dequeue());
+                    dataCallback = null;
+                }
+            }
+        }
+
         public void Reset()
         {
             lock(buffer)
