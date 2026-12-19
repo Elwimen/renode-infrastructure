@@ -80,6 +80,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         {
             base.Reset();
             registers.Reset();
+            odr = 0;
 
             for(var i = 0; i < NumberOfPins; i++)
             {
@@ -104,7 +105,9 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         public override void OnGPIO(int number, bool value)
         {
             base.OnGPIO(number, value);
-            Connections[number].Set(value);
+            // An external level on the pin. It is what IDR reads for an input; ODR does not change it.
+            externalLevel[number] = value;
+            UpdatePin(number);
         }
 
         public IGPIOReceiver GetLocalReceiver(int pin)
@@ -117,20 +120,47 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
             return alternateFunctionOutputs[pin];
         }
 
-        private void WritePin(int number, bool value)
+        // The pin level: ODR drives only output pins. An input (or analog) pin reads what drives it
+        // from outside, or its pull resistor when nothing does (RM0316 11.3: the output buffer is
+        // disabled in input mode). Before this, an ODR write set every pin, so inputs read back ODR.
+        private bool PinLevel(int number)
         {
-            State[number] = value;
-            Connections[number].Set(value);
+            var odrBit = (odr & (1 << number)) != 0;
+            switch(mode[number])
+            {
+            case Mode.Output:
+                return odrBit;
+            case Mode.AlternateFunction:
+                // driven by the peripheral that owns the pin
+                return afLevel[number] ?? externalLevel[number] ?? odrBit;
+            default:
+                if(externalLevel[number].HasValue)
+                {
+                    return externalLevel[number].Value;
+                }
+                return pullUpPullDown[number] == PullUpPullDown.Up;
+            }
+        }
+
+        private void UpdatePin(int number)
+        {
+            var level = PinLevel(number);
+            State[number] = level;
+            Connections[number].Set(level);
+        }
+
+        private void WriteAlternateFunctionLevel(int number, bool value)
+        {
+            afLevel[number] = value;
+            UpdatePin(number);
         }
 
         private void WriteState(ushort value)
         {
+            odr = value;
             for(var i = 0; i < NumberOfPins; i++)
             {
-                var state = ((value & 1u) == 1);
-                WritePin(i, state);
-
-                value >>= 1;
+                UpdatePin(i);
             }
         }
 
@@ -138,6 +168,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         {
             mode[number] = newMode;
             alternateFunctionOutputs[number].IsConnected = newMode == Mode.AlternateFunction;
+            UpdatePin(number);
         }
 
         private DoubleWordRegisterCollection CreateRegisters()
@@ -176,22 +207,22 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                 {(long)Registers.PullUpPullDown, new DoubleWordRegister(this)
                     .WithEnumFields<DoubleWordRegister, PullUpPullDown>(0, 2, NumberOfPins, name: "PUPDR0",
                         valueProviderCallback: (idx, _) => pullUpPullDown[idx],
-                        writeCallback: (idx, _, val) => { pullUpPullDown[idx] = val; })
+                        writeCallback: (idx, _, val) => { pullUpPullDown[idx] = val; UpdatePin(idx); })
                 },
                 {(long)Registers.InputData, new DoubleWordRegister(this)
                     .WithValueField(0, 16, FieldMode.Read, valueProviderCallback: _ => BitHelper.GetValueFromBitsArray(State), name: "IDR")
                     .WithReservedBits(16, 16)
                 },
                 {(long)Registers.OutputData, new DoubleWordRegister(this)
-                    .WithValueField(0, 16, writeCallback: (_, val) => WriteState((ushort)val), valueProviderCallback: _ => BitHelper.GetValueFromBitsArray(State), name: "ODR")
+                    .WithValueField(0, 16, writeCallback: (_, val) => WriteState((ushort)val), valueProviderCallback: _ => odr, name: "ODR")
                     .WithReservedBits(16, 16)
                 },
                 {(long)Registers.BitSet, new DoubleWordRegister(this)
                     .WithValueField(0, 16, FieldMode.Write,
-                        writeCallback: (_, val) => { if(val != 0) WriteState((ushort)(BitHelper.GetValueFromBitsArray(State) | val)); },
+                        writeCallback: (_, val) => { if(val != 0) WriteState((ushort)(odr | val)); },
                         name: "GPIOx_BS")
                     .WithValueField(16, 16, FieldMode.Write,
-                        writeCallback: (_, val) => { if(val != 0) WriteState((ushort)(BitHelper.GetValueFromBitsArray(State) & ~val)); },
+                        writeCallback: (_, val) => { if(val != 0) WriteState((ushort)(odr & ~val)); },
                         name: "GPIOx_BR")
                 },
                 { (long)Registers.ConfigurationLock, new DoubleWordRegister(this)
@@ -228,7 +259,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                 },
                 {(long)Registers.BitReset, new DoubleWordRegister(this)
                     .WithValueField(0, 16, FieldMode.Write,
-                        writeCallback: (_, val) => { if(val != 0) WriteState((ushort)(BitHelper.GetValueFromBitsArray(State) & ~val)); },
+                        writeCallback: (_, val) => { if(val != 0) WriteState((ushort)(odr & ~val)); },
                         name: "GPIOx_BRR")
                     .WithReservedBits(16, 16)
                 },
@@ -236,6 +267,9 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
             return new DoubleWordRegisterCollection(this, registersMap);
         }
 
+        private ushort odr;
+        private readonly bool?[] externalLevel = new bool?[NumberOfPins];
+        private readonly bool?[] afLevel = new bool?[NumberOfPins];
         private readonly Mode[] mode;
         private readonly OutputSpeed[] outputSpeed;
         private readonly PullUpPullDown[] pullUpPullDown;
@@ -284,7 +318,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                 }
 
                 var invert = port.invertedAFPins.Contains(new InvertedAFPin(pin, number));
-                port.WritePin(pin, value ^ invert);
+                port.WriteAlternateFunctionLevel(pin, value ^ invert);
             }
 
             public bool IsConnected { get; set; }
