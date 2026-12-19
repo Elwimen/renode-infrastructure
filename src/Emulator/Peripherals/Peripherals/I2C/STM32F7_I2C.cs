@@ -223,7 +223,12 @@ namespace Antmicro.Renode.Peripherals.I2C
                 }, {
                     (long)Registers.InterruptAndStatus, new DoubleWordRegister(this, 1)
                         .WithFlag(0,
-                            valueProviderCallback: _ => txData.Count == 0,
+                            // TXE means TXDR is empty. As a master the model queues written bytes
+                            // until NBYTES are in, but on the chip each byte has already moved to
+                            // the shift register, so TXDR is empty whenever TXIS asks for the next
+                            // byte (RM0316 28.7.7). Drivers that poll TXE rather than TXIS (such
+                            // as NanoVNA-D's) hang if this follows the internal queue.
+                            valueProviderCallback: _ => masterMode || txData.Count == 0,
                             writeCallback: (_, value)=>
                             {
                                 if(value)
