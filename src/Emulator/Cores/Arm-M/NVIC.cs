@@ -726,7 +726,11 @@ namespace Antmicro.Renode.Peripherals.IRQControllers
             Registers.InterruptControlState.Define(RegisterCollection)
                 .WithValueField(0, 9, FieldMode.Read, valueProviderCallback: _ => (uint)(activeIRQs.Count == 0 ? 0 : activeIRQs.Peek()), name: "VECTACTIVE")
                 .WithReservedBits(9, 2)
-                .WithTaggedFlag("RETTOBASE", 11)
+                // ARMv7-M ARM B3.2.4: in Handler mode, 1 when there is only one active exception (the
+                // current one), so an exception return goes to Thread mode. UNKNOWN in Thread mode; 0
+                // is returned there. ChibiOS's Cortex-M port reads it to decide whether to switch
+                // threads on interrupt exit, so a constant 0 leaves threads woken by ISRs asleep.
+                .WithFlag(11, FieldMode.Read, valueProviderCallback: _ => activeIRQs.Count == 1, name: "RETTOBASE")
                 .WithValueField(12, 9, FieldMode.Read, valueProviderCallback: _ => (uint)FindPendingInterrupt(), name: "VECTPENDING")
                 .WithReservedBits(21, 1)
                 .WithTaggedFlag("ISRPENDING", 22)
